@@ -19,11 +19,10 @@ M5Stack CoreP4X（ESP32-P4）に載せました。内蔵マイク（ES7210）で
 | パス | 内容 |
 |---|---|
 | `components/chibi_asr/` | 推論エンジン。Fbank、Subsample、Conformer 12 層（一括と逐次ストリーミング）、CTC、Attention Decoder、リスコア |
-| `main/` | CoreP4X アプリ。マイク録音、ライブ字幕、タッチ UI、USB シリアルのコマンド、LAN の HTTP サーバ |
+| `main/` | CoreP4X アプリ。マイク録音、ライブ字幕、タッチ UI、LAN の HTTP サーバ |
 | `host/` | PC 版 CLI `chibi_asr_host` と、PyTorch 参照実装との比較 `verify.py` |
 | `tools/convert.py` | `model.safetensors` と `config.json` から `model.bin` を作る |
 | `tools/net_cmd.py` | LAN 経由の操作。WAV の認識、PC 版との一致確認、録音の取得 |
-| `tools/serial_cmd.py` | USB シリアル経由の操作。情報表示、ベンチマーク、モード切り替え |
 
 ## ビルドと書き込み
 
@@ -80,11 +79,6 @@ $N recog a.wav --kind full
 $N verify a.wav b.wav            # full / ctc / stream で実機と PC 版の一致を確かめ、RTF を出す
 $N record 5000 out.wav           # 5 秒録音して認識
 ```
-
-### USB シリアル
-
-コマンドは `PING` `INFO` `BENCH` `MODE full|fast|stream|eco|normal` `PIE 0|1` `THREADS 1|2` `AGC 0|1` `MIC_TEST ms`
-です。`tools/serial_cmd.py`（`uv run --no-project --with pyserial python tools/serial_cmd.py info` など）から送れます。
 
 ### PC 版
 
