@@ -151,7 +151,6 @@ Chibi-ASR_for_M5CoreP4X/
 │   ├── audio_in.h / .cpp           # M5.Mic (ES7210) 16 kHz 録音・リングバッファ・レベル
 │   ├── ui.h / .cpp                 # 480×480 日本語タッチ UI
 │   ├── net.h / .cpp                # Ethernet (IP101GRI) と HTTP サーバ
-│   ├── serial_proto.h / .cpp       # USB Serial/JTAG の制御コマンド
 │   └── bench.h / .cpp              # PIE / Q4_1 / PSRAM マイクロベンチマーク
 ├── host/                           # PC ホスト版ビルド＆精度検証
 │   ├── CMakeLists.txt
@@ -159,8 +158,7 @@ Chibi-ASR_for_M5CoreP4X/
 │   └── verify.py                   # PyTorch 参照 (chibi_asr.load) vs C++ ホスト版 ステージ別・CER 検証
 └── tools/
     ├── convert.py                  # model.safetensors + config.json → model.bin (Q4_1 per-row / hybrid / q8)
-    ├── net_cmd.py                  # LAN 経由の認識・録音・実機と PC 版の一致確認 (Stage 3)
-    └── serial_cmd.py               # USB シリアル経由の制御
+    └── net_cmd.py                  # LAN 経由の認識・録音・実機と PC 版の一致確認 (Stage 3)
 ```
 
 ---
@@ -323,13 +321,12 @@ PyTorch 参照（`DecoderLayer` / `decoder_beam` / `decoder_scores`）に完全�
 | `GET /mode?m=full\|fast\|stream\|eco\|normal` | 動作モード切替 |
 | `POST /recognize?kind=full\|ctc\|stream` | 送った 16 kHz WAV を実機で認識（`@RESULT` + `@TIME` を返す） |
 | `GET /record?ms=` | ボタンと同じく録音・認識し、録った WAV を返す |
-| `GET /rec.wav` / `GET /stereo.wav?ms=` | 最後の録音（AGC 前）/ 左右のマイクを別々に録音（診断用） |
 
 Ethernet の DMA バッファで内部 SRAM が減り、エンコーダが 20% 遅くなった。そこで RX 10 / TX 6 に減らし、`SPIRAM_MALLOC_ALWAYSINTERNAL` を 2048 にした。
 
-### 6.4 USB Serial/JTAG（`serial_proto.cpp` + `tools/serial_cmd.py`）
+### 6.4 USB Serial/JTAG
 
-制御コマンドだけを残した: `PING` `INFO` `BENCH` `MODE` `PIE 0|1` `THREADS 1|2` `AGC 0|1` `MIC_TEST ms`。
+開発中は制御コマンド（`INFO` `BENCH` `MODE` など）を置いていたが、操作はボタンと LAN で足りるので削除した。USB はログの出力にだけ使う。
 
 ---
 
@@ -338,7 +335,7 @@ Ethernet の DMA バッファで内部 SRAM が減り、エンコーダが 20% �
 | Stage | 内容 | 合格基準 | 結果 |
 | :-: |---|---|---|
 | Stage 1 | `tools/convert.py` + `components/chibi_asr/` + `host/` を PC でビルド・検証 | ステージ別（`log_mel`, `subsample`, `encode`, `kana_lp`, `text_lp`, `decoder_beam`, `recognize`, `stream`）を PyTorch 参照と比較し、日本語 10 文で CER 差 ≤ 1.0%・kana 一致 ≥ 98% | 達成。CER 差 0.00%、かなの差 0.37% |
-| Stage 2 | CoreP4X ファームウェアビルド・`model.bin` 書込・起動確認 | ROM `tinfl` 展開＋CRC32 成功、PIE 自己テスト全 PASS、空き PSRAM ≥ 13 MiB、空き内部 SRAM ≥ 60 KiB（ECO ≥ 220 KiB） | 達成。展開 4.1 秒、空き PSRAM 14.5 MB、内部 SRAM 75 KiB（LAN 有効時）、ECO 227 KiB |
+| Stage 2 | CoreP4X ファームウェアビルド・`model.bin` 書込・起動確認 | ROM `tinfl` 展開＋CRC32 成功、PIE 自己テスト全 PASS、空き PSRAM ≥ 13 MiB、空き内部 SRAM ≥ 60 KiB（ECO ≥ 220 KiB） | 達成。展開 4.1 秒、空き PSRAM 14.5 MB、内部 SRAM 94 KiB（LAN 有効時）、ECO 227 KiB |
 | Stage 3 | PC から実機へ WAV を送り、PC ホスト版と結果比較（実装では LAN 経由） | 全テスト文で 表示テキスト・かな・フレーム数が PC ホスト版と完全一致、RTF < 0.7（目標 0.4〜0.5） | 一致は達成（30/30）。RTF は FAST 0.58 のみ達成、FULL 1.07・STREAM 0.84 は未達 |
 | Stage 4 | M5Unified ES7210 マイク録音＋480×480 タッチ UI＋リアルタイムストリーミング結合 | 実機マイク発話で録音→字幕表示→確定テキスト表示が安定動作、メモリリークなし | 動作は達成。マイク経由の CER は FULL 0.5%、STREAM 確定 1.0%。メモリリークは未確認 |
 | Stage 5 | 速度・省メモリチューニング（SiLU 融合・KV キャッシュ最適化・ECO モード検証） | 3s/5s/10s/15s 発話の実測ベンチマーク収集・ドキュメント整備 | 達成（9 章） |
@@ -394,7 +391,7 @@ PC 版 vs PyTorch fp32
 確定結果が 1.0%、録音中のライブ字幕だけでは 8.6% である。
 
 メモリ: PIE Q4_1 の行列積は 1 コアで 1.8、2 コアで 2.7 GMAC/s（C カーネルは 0.085）。モデル展開後の空き PSRAM は
-14.5 MB、空き内部 SRAM は LAN 有効時で 75 KiB である。
+14.5 MB、空き内部 SRAM は LAN 有効時で 94 KiB である。
 
 ### 9.2 FULL の速度
 

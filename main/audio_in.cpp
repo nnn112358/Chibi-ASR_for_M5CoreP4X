@@ -96,11 +96,4 @@ int rec_safe_samples() { return g_safe.load(); }
 const int16_t *rec_buffer() { return g_buf; }
 float rec_level_db() { return g_level.load(); }
 
-bool mic_record_stereo(int16_t *dst, int frames) {
-    if (g_want.load() || g_active.load()) return false;
-    if (!M5.Mic.record(dst, (size_t)frames * 2, REC_RATE, true)) return false;
-    while (M5.Mic.isRecording()) vTaskDelay(pdMS_TO_TICKS(5));
-    return true;
-}
-
 }  // namespace corep4x

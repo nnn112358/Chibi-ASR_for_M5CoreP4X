@@ -4,7 +4,6 @@ idf_component_register(
         "live.cpp"
         "audio_in.cpp"
         "ui.cpp"
-        "serial_proto.cpp"
         "bench.cpp"
         "net.cpp"
     INCLUDE_DIRS "."

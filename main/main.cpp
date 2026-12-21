@@ -6,14 +6,12 @@
 #include "bench.h"
 #include "live.h"
 #include "net.h"
-#include "serial_proto.h"
 #include "ui.h"
 
 #include "chibi_asr/chibi_asr.h"
 #include "chibi_asr/kernels.h"
 
 #include <M5Unified.h>
-#include <driver/usb_serial_jtag.h>
 #include <esp32p4/rom/cache.h>
 #include <esp_chip_info.h>
 #include <esp_heap_caps.h>
@@ -113,7 +111,7 @@ bool start_recording() {
     return true;
 }
 
-int stop_recording(bool from_serial, RunMode mode) {
+int stop_recording(RunMode mode) {
     auto &st = app_state();
     if (!st.recording) return 0;
     const int n = rec_stop();
@@ -127,7 +125,6 @@ int stop_recording(bool from_serial, RunMode mode) {
     const float g = st.agc ? agc_gain(rec_buffer(), n) : 1.0f;
     scale_pcm(rec_buffer(), n, g, job->pcm.data());
     job->mode = mode;
-    job->from_serial = from_serial;
     st.busy = true;
     set_status("認識中...");
     xQueueSend(st.job_queue, &job, portMAX_DELAY);
@@ -136,7 +133,7 @@ int stop_recording(bool from_serial, RunMode mode) {
 
 void toggle_recording() {
     auto &st = app_state();
-    if (st.recording) stop_recording(false, st.mode);
+    if (st.recording) stop_recording(st.mode);
     else start_recording();
 }
 
@@ -206,15 +203,9 @@ void run_job(AsrJob &job) {
         }
         chibi_asr::mem_sample_peak();
     }
-    if (job.from_serial || job.reply) {
-        std::string lines = "@RESULT " + std::to_string(frames) + "\t" + text + "\t" + kana + "\t" + ctc + "\n" +
-                            time_line(t, dur, psram_before);
-        if (job.reply) {
-            job.reply->body = std::move(lines);
-        } else {
-            std::fwrite(lines.data(), 1, lines.size(), stdout);
-            std::fflush(stdout);
-        }
+    if (job.reply) {
+        job.reply->body = "@RESULT " + std::to_string(frames) + "\t" + text + "\t" + kana + "\t" + ctc + "\n" +
+                          time_line(t, dur, psram_before);
     }
     {
         std::lock_guard<std::mutex> lk(st.ui_mtx);
@@ -245,24 +236,10 @@ void asr_worker_task(void *) {
             live.state.reset();
             live.gen = -1;
             try {
-                if (job->bench) {
-                    std::lock_guard<std::mutex> lk(st.rec_mtx);
-                    auto b = run_matmul_bench();
-                    std::printf("@BENCH raw_1c=%.3f raw_2c=%.3f c_1core=%.3f pie_1core=%.3f pie_2core=%.3f "
-                                "psram_mbs=%.1f\n", b.raw_pie_1c_gmacs, b.raw_pie_2c_gmacs, b.c_1core_gmacs,
-                                b.pie_1core_gmacs, b.pie_2core_gmacs, b.psram_copy_mbs);
-                    std::fflush(stdout);
-                } else {
-                    if (!st.rec) throw std::runtime_error("model not loaded");
-                    run_job(*job);
-                }
+                if (!st.rec) throw std::runtime_error("model not loaded");
+                run_job(*job);
             } catch (const std::exception &e) {
-                if (job->reply) {
-                    job->reply->body = std::string("@ERR ") + e.what() + "\n";
-                } else if (job->from_serial) {
-                    std::printf("@ERR %s\n", e.what());
-                    std::fflush(stdout);
-                }
+                if (job->reply) job->reply->body = std::string("@ERR ") + e.what() + "\n";
                 set_status(std::string("エラー: ") + e.what());
             }
             st.busy = false;
@@ -316,11 +293,6 @@ static void enable_weight_prefetch(const uint8_t *data, size_t size) {
 extern "C" void app_main() {
     using namespace corep4x;
     auto &st = app_state();
-
-    usb_serial_jtag_driver_config_t usj_cfg = USB_SERIAL_JTAG_DRIVER_CONFIG_DEFAULT();
-    usj_cfg.rx_buffer_size = 8192;
-    usj_cfg.tx_buffer_size = 4096;
-    usb_serial_jtag_driver_install(&usj_cfg);
 
     auto cfg = M5.config();
     cfg.internal_mic = true;
@@ -377,7 +349,6 @@ extern "C" void app_main() {
 
     st.job_queue = xQueueCreate(4, sizeof(AsrJob *));
     xTaskCreatePinnedToCore(asr_worker_task, "chibi_asr", 32768, nullptr, 5, nullptr, 0);
-    xTaskCreatePinnedToCore(serial_task, "chibi_ser", 12288, nullptr, 4, nullptr, 0);
     xTaskCreatePinnedToCore(ui_task, "chibi_ui", 8192, nullptr, 3, nullptr, 1);
     net_begin();
 

@@ -1,17 +1,15 @@
 # Author: @nnn112358 (https://github.com/nnn112358)
 # Chibi-ASR for M5Stack CoreP4X (ESP32-P4)
 # SPDX-License-Identifier: Apache-2.0
-"""LAN (HTTP) での CoreP4X とのやり取り: 認識・PC ホスト版との比較・録音の取り出し。
+"""LAN (HTTP) での CoreP4X とのやり取り: 認識・PC ホスト版との比較・録音。
 
-URL は --url か環境変数 CHIBI_ASR_URL（例 http://192.168.1.50）。アドレスは画面のステータスかシリアルの INFO の ip=。
+URL は --url か環境変数 CHIBI_ASR_URL（例 http://192.168.1.50）。アドレスは画面のステータスに出る。
 
   uv run --no-project python tools/net_cmd.py info
   uv run --no-project python tools/net_cmd.py mode full              # full / fast / stream / eco / normal
   uv run --no-project python tools/net_cmd.py recog a.wav --kind full
   uv run --no-project python tools/net_cmd.py verify a.wav b.wav      # 実機と PC ホスト版の完全一致と RTF (Stage 3)
-  uv run --no-project python tools/net_cmd.py rec out.wav             # 最後にボタンで録った音声（AGC 前）
   uv run --no-project python tools/net_cmd.py record 5000 out.wav     # いまのモードで録音（録音中の認識込み）
-  uv run --no-project python tools/net_cmd.py stereo 6000 out.wav     # 左右のマイクを別々に録音
 """
 import argparse
 import io
@@ -173,12 +171,7 @@ def main():
     p.add_argument("--host", type=Path, default=HERE.parent / "host/build/chibi_asr_host")
     p.add_argument("--model", type=Path, default=HERE.parent / "model.bin")
     p.add_argument("--kinds", default="full,ctc,stream")
-    p = sub.add_parser("rec", help="the last recording (before AGC)")
-    p.add_argument("out")
     p = sub.add_parser("record", help="record in the current mode, as the button does")
-    p.add_argument("ms", type=int)
-    p.add_argument("out")
-    p = sub.add_parser("stereo", help="the codec's two channels separately")
     p.add_argument("ms", type=int)
     p.add_argument("out")
     args = ap.parse_args()
@@ -196,16 +189,10 @@ def main():
         cmd_recog(dev, args)
     elif args.cmd == "verify":
         return cmd_verify(dev, args)
-    elif args.cmd == "rec":
-        dev.save("/rec.wav", args.out)
-        print(args.out)
     elif args.cmd == "record":
         h = dev.save(f"/record?ms={args.ms}", args.out, timeout=args.ms / 1000 + 60)
         n, wall = int(h["X-Samples"]), float(h["X-Wall-Ms"])
         print(f"{args.out}: {n} samples in {wall:.0f} ms ({n / (wall * RATE / 1000):.3f} of real time)")
-    elif args.cmd == "stereo":
-        dev.save(f"/stereo.wav?ms={args.ms}", args.out, timeout=args.ms / 1000 + 60)
-        print(args.out)
     return 0
 
 

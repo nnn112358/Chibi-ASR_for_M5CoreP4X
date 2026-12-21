@@ -20,8 +20,6 @@ bool rec_active();
 // DMA が書き終えた（読み出し安全な）サンプル数
 int rec_safe_samples();
 const int16_t *rec_buffer();
-// Diagnosis: `frames` stereo frames (L, R interleaved) straight from the codec, without the mono average
-bool mic_record_stereo(int16_t *dst, int frames);
 float rec_level_db();
 
 }  // namespace corep4x

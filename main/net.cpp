@@ -5,7 +5,6 @@
 
 #include "app_state.h"
 #include "audio_in.h"
-#include "serial_proto.h"
 #include "chibi_asr/kernels.h"
 
 #include <M5Unified.h>
@@ -13,10 +12,12 @@
 #include <driver/gpio.h>
 #include <esp_eth.h>
 #include <esp_event.h>
+#include <esp_chip_info.h>
 #include <esp_heap_caps.h>
 #include <esp_http_server.h>
 #include <esp_log.h>
 #include <esp_netif.h>
+#include <esp_psram.h>
 
 #include <algorithm>
 #include <cstdio>
@@ -121,9 +122,6 @@ esp_err_t h_index(httpd_req_t *req) {
         "<body style='font-family:sans-serif;max-width:40em;margin:2em auto'>"
         "<h1>chibi-asr CoreP4X</h1>"
         "<p><a href='/info'>/info</a> ボードとメモリの状態</p>"
-        "<p><a href='/rec.wav'>/rec.wav</a> 最後の録音（AGC 前、16 kHz モノラル）</p>"
-        "<p><a href='/stereo.wav?ms=6000'>/stereo.wav?ms=6000</a> 開いた直後から 6 秒、"
-        "左右のマイクを別々に録音</p>"
         "<p><a href='/last'>/last</a> 画面に出ている結果 / "
         "<code>/mode?m=full|fast|stream|eco|normal</code> / "
         "<code>/record?ms=5000</code> いまのモードで録音（ボタンと同じく停止後に認識）</p>"
@@ -134,28 +132,30 @@ esp_err_t h_index(httpd_req_t *req) {
     return httpd_resp_send(req, html, sizeof(html) - 1);
 }
 
+static std::string info_line() {
+    auto &st = app_state();
+    esp_chip_info_t ci;
+    esp_chip_info(&ci);
+    char buf[640];
+    std::snprintf(buf, sizeof(buf),
+                  "@INFO cores=%d rev=%d psram=%u pie=%d threads=%d model=%d name=%s version=%s mode=%s lowmem=%d "
+                  "agc=%d recording=%d busy=%d model_bytes=%u staging=%u ip=%s free_int=%u largest_int=%u "
+                  "free_psram=%u",
+                  ci.cores, ci.revision, (unsigned)esp_psram_get_size(), chibi_asr::pie_is_enabled() ? 1 : 0,
+                  chibi_asr::get_num_threads(), st.model_ok ? 1 : 0,
+                  st.rec ? st.rec->config().name.c_str() : "-", st.rec ? st.rec->config().version.c_str() : "-",
+                  mode_label(st.mode), st.low_mem ? 1 : 0, st.agc ? 1 : 0, st.recording ? 1 : 0, st.busy ? 1 : 0,
+                  (unsigned)(st.rec ? st.rec->model_bytes() : 0), (unsigned)(st.rec ? st.rec->staging_bytes() : 0),
+                  net_ip().c_str(), (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
+                  (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL),
+                  (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM));
+    return buf;
+}
+
 esp_err_t h_info(httpd_req_t *req) {
     const std::string s = info_line() + "\n";
     httpd_resp_set_type(req, "text/plain; charset=utf-8");
     return httpd_resp_send(req, s.data(), s.size());
-}
-
-esp_err_t h_rec(httpd_req_t *req) {
-    auto &st = app_state();
-    if (st.recording) return send_conflict(req, "recording");
-    return send_wav(req, rec_buffer(), rec_safe_samples(), 1, "rec.wav");
-}
-
-esp_err_t h_stereo(httpd_req_t *req) {
-    auto &st = app_state();
-    const int ms = std::max(200, std::min(query_int(req, "ms", 6000), 10000));
-    const int frames = REC_RATE / 1000 * ms;
-    std::unique_ptr<int16_t, void (*)(void *)> buf(
-        static_cast<int16_t *>(heap_caps_malloc((size_t)frames * 4, MALLOC_CAP_SPIRAM)), heap_caps_free);
-    if (!buf) return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "no memory");
-    if (st.recording || st.busy || !mic_record_stereo(buf.get(), frames))
-        return send_conflict(req, "busy");
-    return send_wav(req, buf.get(), frames, 2, "stereo.wav");
 }
 
 esp_err_t send_text(httpd_req_t *req, const std::string &s) {
@@ -185,7 +185,7 @@ esp_err_t h_record(httpd_req_t *req) {
     if (!start_recording()) return send_conflict(req, "busy");
     const int64_t t0 = chibi_asr::now_us();
     vTaskDelay(pdMS_TO_TICKS(ms));
-    const int n = stop_recording(false, st.mode);
+    const int n = stop_recording(st.mode);
     const double wall_ms = (chibi_asr::now_us() - t0) / 1000.0;
     char hs[24], hw[24];
     std::snprintf(hs, sizeof(hs), "%d", n);
@@ -279,8 +279,6 @@ void start_http() {
     const httpd_uri_t uris[] = {
         {"/", HTTP_GET, h_index, nullptr},
         {"/info", HTTP_GET, h_info, nullptr},
-        {"/rec.wav", HTTP_GET, h_rec, nullptr},
-        {"/stereo.wav", HTTP_GET, h_stereo, nullptr},
         {"/recognize", HTTP_POST, h_recognize, nullptr},
         {"/mode", HTTP_GET, h_mode, nullptr},
         {"/record", HTTP_GET, h_record, nullptr},

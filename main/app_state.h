@@ -48,14 +48,12 @@ struct JobReply {
     SemaphoreHandle_t done = nullptr;
 };
 
-// 認識ジョブ（UI 録音停止 or シリアル / HTTP の PCM アップロード）
+// 認識ジョブ（録音の停止、または HTTP で送られた PCM）
 struct AsrJob {
     JobReply *reply = nullptr;
     std::vector<int16_t> pcm;   // 16 kHz mono
     RunMode mode = MODE_FULL;
-    bool from_serial = false;
-    bool stream_only = false;   // シリアル: ストリーミング Encoder の CTC のみ (rec.stream 相当)
-    bool bench = false;         // シリアル: BENCH（pcm は空）
+    bool stream_only = false;   // HTTP kind=stream: 逐次ストリーミング Encoder の CTC のみ
 };
 
 struct AppState {
@@ -90,7 +88,7 @@ void set_result(const std::string &text, const std::string &kana, const std::str
 void toggle_recording();
 bool start_recording();
 // 録音を止めて認識ジョブを投入する。戻り値は録音サンプル数
-int stop_recording(bool from_serial, RunMode mode);
+int stop_recording(RunMode mode);
 // AGC: ピークを 0.7 FS に正規化（最大 32 倍）した 16 kHz PCM
 float agc_gain(const int16_t *pcm, int n);
 // dst = src * gain（int16 に飽和）
