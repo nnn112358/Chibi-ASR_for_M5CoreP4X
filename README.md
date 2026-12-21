@@ -22,7 +22,7 @@ M5Stack CoreP4X（ESP32-P4）に載せました。内蔵マイク（ES7210）で
 | `main/` | CoreP4X アプリ。マイク録音、ライブ字幕、タッチ UI、LAN の HTTP サーバ |
 | `host/` | PC 版 CLI `chibi_asr_host` と、PyTorch 参照実装との比較 `verify.py` |
 | `tools/convert.py` | `model.safetensors` と `config.json` から `model.bin` を作る |
-| `tools/net_cmd.py` | LAN 経由の操作。WAV の認識、PC 版との一致確認、録音の取得 |
+| `tools/net_cmd.py` | LAN 経由の操作。WAV の認識、録音 |
 
 ## ビルドと書き込み
 
@@ -66,8 +66,6 @@ LAN ケーブルをつなぐと DHCP でアドレスを取り、画面のステ�
 | `GET /mode?m=full\|fast\|stream\|eco\|normal` | モードの切り替え |
 | `POST /recognize?kind=full\|ctc\|stream` | 送った 16 kHz モノラル WAV を認識して `@RESULT` と `@TIME` を返す |
 | `GET /record?ms=5000` | ボタンと同じく録音して認識し、録った WAV を返す |
-| `GET /rec.wav` | 最後の録音（AGC 前） |
-| `GET /stereo.wav?ms=6000` | 左右のマイクを別々に録音する |
 
 `tools/net_cmd.py` はこれらをまとめたものです。
 
@@ -76,7 +74,6 @@ export CHIBI_ASR_URL=http://<IP>
 N="uv run --no-project python tools/net_cmd.py"
 $N info
 $N recog a.wav --kind full
-$N verify a.wav b.wav            # full / ctc / stream で実機と PC 版の一致を確かめ、RTF を出す
 $N record 5000 out.wav           # 5 秒録音して認識
 ```
 
