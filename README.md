@@ -50,10 +50,10 @@ esptool.py --chip esp32p4 -p /dev/ttyACM0 -b 921600 write_flash 0x210000 model.b
 | モード | 録音中 | 停止後 |
 |---|---|---|
 | `STREAM` | 0.64 秒ごとに逐次ストリーミングの CTC で字幕を出す（遅れ 0.4〜0.6 秒） | 残りの音声で字幕を確定し（1 パス目）、録音全体を FULL で認識し直して置き換える（2 パス目） |
-| `FULL` | 前の認識が終わるたびに、それまでの音声全体を認識し直して表示する | 走っている再認識を打ち切り、録音全体で確定する |
+| `FULL` | 前の認識が終わるたびに、それまでの音声全体を認識し直して表示する | 実行中の再認識を打ち切り、録音全体で確定する |
 | `FAST` | なし | CTC だけで認識する（デコーダを省略） |
 
-どのモードも、音声の前後に 0.5 秒の無音を足して認識します（`config.json` の `pad`）。
+どのモードも音声の前後に 0.5 秒の無音を足して認識します（`config.json` の `pad`）。
 
 ### LAN（HTTP）
 
@@ -84,14 +84,10 @@ cmake -S host -B host/build -DCMAKE_BUILD_TYPE=Release && cmake --build host/bui
 host/build/chibi_asr_host model.bin a.wav [--ctc-only | --stream | --inc-stream]
 ```
 
-`host/verify.py` は、PC 版と PyTorch 参照実装（[chibi-asr](https://github.com/simulacra-inc/chibi-asr) の Python
+`host/verify.py` は PC 版と PyTorch 参照実装（[chibi-asr](https://github.com/simulacra-inc/chibi-asr) の Python
 パッケージ）の結果を段ごとに比べます。テスト文の音声は
 [Chibi-TTS_for_M5CoreP4X](https://github.com/nnn112358/Chibi-TTS_for_M5CoreP4X) の PC 版で合成するので、その実行ファイルと
 モデルを `--tts-host` と `--tts-model` で渡します。
-
-## 計測結果
-
-計測結果と実装の注意点は [docs/PLAN.md](docs/PLAN.md#9-実装結果2026-12-22) の「9. 実装結果」にあります。
 
 ## ライセンス
 
