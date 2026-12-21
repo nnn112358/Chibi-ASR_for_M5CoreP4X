@@ -42,12 +42,11 @@ esptool.py --chip esp32p4 -p /dev/ttyACM0 -b 921600 write_flash 0x210000 model.b
 
 アプリのパーティションは 0x1F0000 で、残りは 2% です。
 
-ビルド済みのファームウェアは [Releases](https://github.com/nnn112358/Chibi-ASR_for_M5CoreP4X/releases) にあります。
-`model.bin` は含まないので、手順 1 で作ってから書き込んでください。
+ビルド済みのイメージは [Releases](https://github.com/nnn112358/Chibi-ASR_for_M5CoreP4X/releases) にあります。
+ファームウェアとモデルをまとめてあるので、0x0 に 1 回書くだけで動きます。
 
 ```sh
 esptool.py --chip esp32p4 -p /dev/ttyACM0 -b 921600 write_flash 0x0 chibi-asr-corep4x-v0.1.0.bin
-esptool.py --chip esp32p4 -p /dev/ttyACM0 -b 921600 write_flash 0x210000 model.bin
 ```
 
 ## 使い方
