@@ -8,8 +8,8 @@ M5Stack CoreP4X（ESP32-P4）に載せました。内蔵マイク（ES7210）で
 
 動画: [X の投稿](https://x.com/nnn112358/status/2135122973216641527)
 
-- 重みは Q4_1 per-row です（1D の重み・Depthwise・`subsample.conv1`・かな CTC ヘッドだけ F32）。zlib で圧縮した 12.7 MiB を
-  Flash に置き、起動時に PSRAM へ展開します（4.1 秒）。
+- 重みは Q4_1 per-row（ALS 最適化）です（1D の重み・Depthwise・`subsample.conv1`・かな CTC ヘッドだけ F32）。`--fp16-aux` で
+  補助配列を FP16 プレーン圧縮した 12.29 MiB（標準は 13.02 MiB）を Flash に置き、起動時に PSRAM へ展開します（4.1 秒）。
 - 推論エンジン `components/chibi_asr/` は PC と実機で共通です。実機は PIE SIMD、PC は同じ整数演算の C カーネルで動くので、
   両者の認識結果は一致します。
 - 計画と設計の記録は [docs/PLAN.md](docs/PLAN.md) にあります。
@@ -29,9 +29,9 @@ M5Stack CoreP4X（ESP32-P4）に載せました。内蔵マイク（ES7210）で
 ESP-IDF v5.5.x を使います。M5Unified は IDF Component Manager が取ってきます。
 
 ```sh
-# 1. 公式の重みを取ってきて model.bin を作る
+# 1. 公式の重みを取ってきて model.bin を作る（--fp16-aux で 12.29 MiB、--ctc-only でデコーダ除外 8.97 MiB）
 hf download simulacra-inc/chibi-asr model.safetensors config.json --local-dir weights
-uv run --no-project --with numpy python tools/convert.py --weights weights --out model.bin
+uv run --no-project --with numpy python tools/convert.py --weights weights --fp16-aux --out model.bin
 
 # 2. ファームウェアを書き込み、model.bin を model パーティション（0x210000）に書く
 . ~/esp/esp-idf/export.sh
