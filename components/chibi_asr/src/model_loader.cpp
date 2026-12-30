@@ -19,6 +19,48 @@
 
 namespace chibi_asr {
 
+namespace {
+
+void restore_fp16_plane_range(uint8_t *base, size_t total_size, uint32_t offset, uint32_t count) {
+    if (count == 0) return;
+    if (offset > total_size || count > (total_size - offset) / 4u)
+        throw std::runtime_error("model.bin FP16 plane range out of bounds");
+    uint8_t *p = base + offset;
+    uint8_t *tmp = p + (size_t)2u * count;
+    for (uint32_t i = 0; i < count; i++) {
+        tmp[(size_t)2u * i] = p[i];
+        tmp[(size_t)2u * i + 1u] = p[i + count];
+    }
+    auto *dst = reinterpret_cast<float *>(p);
+    for (uint32_t i = 0; i < count; i++) {
+        uint16_t h = (uint16_t)tmp[(size_t)2u * i] | ((uint16_t)tmp[(size_t)2u * i + 1u] << 8);
+        dst[i] = fp16_to_f32(h);
+    }
+}
+
+void restore_fp16_planes(uint8_t *base, size_t total_size) {
+    if (total_size < sizeof(InnerHeader)) throw std::runtime_error("model.bin too small for CHAS header");
+    const auto *hdr = reinterpret_cast<const InnerHeader *>(base);
+    if (hdr->magic != INNER_MAGIC || hdr->version != FORMAT_VERSION)
+        throw std::runtime_error("invalid CHAS header for FP16 restore");
+    if (hdr->toc_offset > total_size ||
+        hdr->num_tensors > (total_size - hdr->toc_offset) / sizeof(TensorRecord))
+        throw std::runtime_error("invalid CHAS TOC for FP16 restore");
+    const auto *toc = reinterpret_cast<const TensorRecord *>(base + hdr->toc_offset);
+    for (uint32_t i = 0; i < hdr->num_tensors; i++) {
+        const auto &r = toc[i];
+        if (r.dtype == DTYPE_F32) {
+            restore_fp16_plane_range(base, total_size, r.data_offset, r.rows * r.cols);
+        } else if (r.dtype == DTYPE_Q4_PACKED && r.reserved == r.cols_pad && r.scale_offset != 0) {
+            restore_fp16_plane_range(base, total_size, r.scale_offset, r.rows_pad * 2u);
+        } else if (r.dtype == DTYPE_Q8_PACKED && r.scale_offset != 0) {
+            restore_fp16_plane_range(base, total_size, r.scale_offset, r.rows_pad);
+        }
+    }
+}
+
+}  // namespace
+
 uint32_t crc32_ieee(const uint8_t *data, size_t len) {
     uint32_t crc = 0xFFFFFFFFu;
     for (size_t i = 0; i < len; i++) {
@@ -78,6 +120,7 @@ ModelBuffer load_model_file(const std::string &path) {
     uint32_t crc = crc32_ieee(out.data, out.size);
     if (crc != hdr.payload_crc32)
         throw std::runtime_error("model.bin CRC32 mismatch");
+    if (hdr.flags & FLAG_FP16_PLANES) restore_fp16_planes(out.data, out.size);
     return out;
 }
 
@@ -175,6 +218,7 @@ ModelBuffer load_model_partition(const char *label) {
     int64_t t2 = now_us();
     if (crc != hdr.payload_crc32)
         throw std::runtime_error("model CRC32 mismatch");
+    if (hdr.flags & FLAG_FP16_PLANES) restore_fp16_planes(out.data, out.size);
 
     ESP_LOGI(TAG, "Model loaded in %.1f ms (decompress %.1f ms, crc %.1f ms)",
              (t2 - t0) / 1000.0, (t1 - t0) / 1000.0, (t2 - t1) / 1000.0);

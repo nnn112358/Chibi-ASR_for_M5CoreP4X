@@ -103,12 +103,36 @@ void linear_f32(const float *x, int T, const TensorView &w, const float *bias, f
                 int8_t * /*staging*/, size_t /*staging_bytes*/) {
     const int N = w.rows, K = w.cols;
     const float *wf = w.f32();
-    parallel_for_chunks(T, balanced_chunk(T, 8), [&](int t0, int t1) {
-        for (int t = t0; t < t1; t++) {
-            const float *xp = x + (size_t)t * K;
-            float *yp = out + (size_t)t * N;
-            for (int n = 0; n < N; n++) {
-                const float *wp = wf + (size_t)n * K;
+    parallel_for_chunks(T, balanced_chunk(T, 13), [&](int t0, int t1) {
+        // Stage input frames in SRAM and stream the kana head once per group of frames.
+        // Keep the four accumulators and their addition order unchanged.
+        alignas(16) float input[13 * 256];
+        const float *rows = x + (size_t)t0 * K;
+        if (K <= 256) {
+            std::memcpy(input, rows, (size_t)(t1 - t0) * K * sizeof(float));
+            rows = input;
+        }
+        for (int n = 0; n < N; n++) {
+            const float *wp = wf + (size_t)n * K;
+            int t = t0;
+            if (K == 256) {
+                for (; t + 1 < t1; t += 2) {
+                    const float *a = rows + (size_t)(t - t0) * K;
+                    const float *b = a + 256;
+                    float a0 = bias ? bias[n] : 0.0f, a1 = 0.0f, a2 = 0.0f, a3 = 0.0f;
+                    float b0 = a0, b1 = 0.0f, b2 = 0.0f, b3 = 0.0f;
+                    for (int k = 0; k < 256; k += 4) {
+                        a0 += a[k + 0] * wp[k + 0]; b0 += b[k + 0] * wp[k + 0];
+                        a1 += a[k + 1] * wp[k + 1]; b1 += b[k + 1] * wp[k + 1];
+                        a2 += a[k + 2] * wp[k + 2]; b2 += b[k + 2] * wp[k + 2];
+                        a3 += a[k + 3] * wp[k + 3]; b3 += b[k + 3] * wp[k + 3];
+                    }
+                    out[(size_t)t * N + n] = (a0 + a1) + (a2 + a3);
+                    out[(size_t)(t + 1) * N + n] = (b0 + b1) + (b2 + b3);
+                }
+            }
+            for (; t < t1; t++) {
+                const float *xp = rows + (size_t)(t - t0) * K;
                 float s0 = bias ? bias[n] : 0.0f;
                 float s1 = 0.0f, s2 = 0.0f, s3 = 0.0f;
                 int k = 0;
@@ -120,7 +144,7 @@ void linear_f32(const float *x, int T, const TensorView &w, const float *bias, f
                 }
                 float sum = (s0 + s1) + (s2 + s3);
                 for (; k < K; k++) sum += xp[k] * wp[k];
-                yp[n] = sum;
+                out[(size_t)t * N + n] = sum;
             }
         }
     });

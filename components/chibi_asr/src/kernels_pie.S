@@ -450,13 +450,20 @@ pie_gemm_q4_row_mf:
     mv      s0, t6
     slli    t0, t4, 3
 .Lq4r_unp:
+    /* Alternate two independent unpack chains. Each K chunk has 8 pairs. */
     esp.vld.128.ip  q1, a1, 16
-    esp.andq        q4, q1, q7
+    esp.vld.128.ip  q2, a1, 16
     esp.vsr.u32     q5, q1
+    esp.vsr.u32     q6, q2
+    esp.andq        q4, q1, q7
     esp.andq        q5, q5, q7
+    esp.andq        q1, q2, q7
+    esp.andq        q6, q6, q7
     esp.vst.128.ip  q4, s0, 16
     esp.vst.128.ip  q5, s0, 16
-    addi            t0, t0, -1
+    esp.vst.128.ip  q1, s0, 16
+    esp.vst.128.ip  q6, s0, 16
+    addi            t0, t0, -2
     bnez            t0, .Lq4r_unp
     mv      s1, a1
     mv      a0, s2
@@ -479,6 +486,55 @@ pie_gemm_q4_row_mf:
     mv      a1, t6
     esp.vld.128.ip  q1, a1, 16
     esp.vld.128.ip  q2, a1, 16
+    /* Four K groups per iteration. Preload the next activation while the
+       current vector is in use. Never read past the last packed weight. */
+    .macro q4_dot curr, next, last=0
+    esp.vsmulas.s8.qacc.ld.incp  q4, a1, q1, \curr, 0
+    esp.vsmulas.s8.qacc.ld.incp  q5, a1, q2, \curr, 1
+    esp.vsmulas.s8.qacc.ld.incp  q1, a1, q4, \curr, 2
+    esp.vsmulas.s8.qacc.ld.incp  q2, a1, q5, \curr, 3
+    esp.vsmulas.s8.qacc.ld.incp  q4, a1, q1, \curr, 4
+    esp.vsmulas.s8.qacc.ld.incp  q5, a1, q2, \curr, 5
+    esp.vsmulas.s8.qacc.ld.incp  q1, a1, q4, \curr, 6
+    esp.vsmulas.s8.qacc.ld.incp  q2, a1, q5, \curr, 7
+    esp.vsmulas.s8.qacc.ld.incp  q4, a1, q1, \curr, 8
+    esp.vsmulas.s8.qacc.ld.incp  q5, a1, q2, \curr, 9
+    esp.vsmulas.s8.qacc.ld.incp  q1, a1, q4, \curr, 10
+    esp.vsmulas.s8.qacc.ld.incp  q2, a1, q5, \curr, 11
+    .if !\last
+    esp.vld.128.ip               \next, a0, 16
+    .endif
+    esp.vsmulas.s8.qacc.ld.incp  q4, a1, q1, \curr, 12
+    esp.vsmulas.s8.qacc.ld.incp  q5, a1, q2, \curr, 13
+    .if \last
+    esp.vsmulas.s8.qacc          q4, \curr, 14
+    esp.vsmulas.s8.qacc          q5, \curr, 15
+    .else
+    esp.vsmulas.s8.qacc.ld.incp  q1, a1, q4, \curr, 14
+    esp.vsmulas.s8.qacc.ld.incp  q2, a1, q5, \curr, 15
+    .endif
+    .endm
+    andi    t1, t4, 3
+    bnez    t1, .Lq4r_generic
+    addi    t1, t4, -4
+    esp.vld.128.ip q0, a0, 16
+    beqz    t1, .Lq4r_final4
+    .balign 8
+.Lq4r_groups:
+    q4_dot q0,q6
+    q4_dot q6,q0
+    q4_dot q0,q6
+    q4_dot q6,q0
+    addi    t1, t1, -4
+    bnez    t1, .Lq4r_groups
+.Lq4r_final4:
+    q4_dot q0,q6
+    q4_dot q6,q0
+    q4_dot q0,q6
+    q4_dot q6,q0,1
+    j .Lq4r_store
+    .purgem q4_dot
+.Lq4r_generic:
     mv      t1, t2
     beqz    t1, .Lq4r_last
 .Lq4r_chunk:
@@ -519,6 +575,7 @@ pie_gemm_q4_row_mf:
     esp.vsmulas.s8.qacc.ld.incp  q5, a1, q2, q0, 13
     esp.vsmulas.s8.qacc          q4, q0, 14
     esp.vsmulas.s8.qacc          q5, q0, 15
+.Lq4r_store:
     esp.st.qacc.l.l.128.ip  a5, 16
     esp.st.qacc.l.h.128.ip  a5, 16
     esp.st.qacc.h.l.128.ip  a5, 16

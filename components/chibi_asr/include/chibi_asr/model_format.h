@@ -12,6 +12,7 @@ constexpr uint32_t OUTER_MAGIC = 0x31424843u;  // "CHB1"
 constexpr uint32_t INNER_MAGIC = 0x53414843u;  // "CHAS"
 constexpr uint32_t FORMAT_VERSION = 1u;
 constexpr uint32_t FLAG_ZLIB = 1u;
+constexpr uint32_t FLAG_FP16_PLANES = 2u;
 
 constexpr uint32_t DTYPE_F32 = 0u;
 constexpr uint32_t DTYPE_Q8_PACKED = 1u;

@@ -148,10 +148,10 @@ IRAM_ATTR inline void quantize_minmax_row_s8(const float * __restrict work, int 
         int q1 = (int)((work[i + 1] - mn) * inv + 0.5f) - 127;
         int q2 = (int)((work[i + 2] - mn) * inv + 0.5f) - 127;
         int q3 = (int)((work[i + 3] - mn) * inv + 0.5f) - 127;
-        oq[i + 0] = (int8_t)(q0 > 127 ? 127 : (q0 < -127 ? -127 : q0));
-        oq[i + 1] = (int8_t)(q1 > 127 ? 127 : (q1 < -127 ? -127 : q1));
-        oq[i + 2] = (int8_t)(q2 > 127 ? 127 : (q2 < -127 ? -127 : q2));
-        oq[i + 3] = (int8_t)(q3 > 127 ? 127 : (q3 < -127 ? -127 : q3));
+        oq[i + 0] = (int8_t)q0;
+        oq[i + 1] = (int8_t)q1;
+        oq[i + 2] = (int8_t)q2;
+        oq[i + 3] = (int8_t)q3;
     }
 }
 

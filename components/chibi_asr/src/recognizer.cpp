@@ -131,11 +131,13 @@ void Recognizer::parse_model() {
     parse_config(reinterpret_cast<const char *>(buf_.data + hdr->config_offset), hdr->config_size);
 
     const auto *toc = reinterpret_cast<const TensorRecord *>(buf_.data + hdr->toc_offset);
+    auto needs_row_sum = [](const TensorRecord &r) {
+        return (r.dtype == DTYPE_Q8_PACKED || r.dtype == DTYPE_Q4_PACKED) &&
+               std::strstr(r.name, ".down.weight") != nullptr;
+    };
     size_t total_row_sums = 0;
     for (uint32_t i = 0; i < hdr->num_tensors; i++) {
-        if (toc[i].dtype == DTYPE_Q8_PACKED || toc[i].dtype == DTYPE_Q4_PACKED) {
-            total_row_sums += toc[i].rows_pad;
-        }
+        if (needs_row_sum(toc[i])) total_row_sums += toc[i].rows_pad;
     }
     row_sums_storage_.assign(total_row_sums, 0.0f);
     size_t rs_off = 0;
@@ -153,19 +155,15 @@ void Recognizer::parse_model() {
         tv.data = buf_.data + r.data_offset;
         tv.scale = r.scale_offset ? reinterpret_cast<const float *>(buf_.data + r.scale_offset) : nullptr;
 
-        if (r.dtype == DTYPE_Q8_PACKED || r.dtype == DTYPE_Q4_PACKED) {
+        if (needs_row_sum(r)) {
             float *rs = row_sums_storage_.data() + rs_off;
             rs_off += r.rows_pad;
-            // Only needed for tensors that take asymmetric inputs (ff.down, conv.down) - fast to compute for all!
-            const std::string tname(r.name);
-            if (tname.find(".down.weight") != std::string::npos) {
-                tmp_row.resize(tv.cols);
-                for (int row = 0; row < tv.rows; row++) {
-                    dequant_row_packed(tv, row, tmp_row.data());
-                    float s = 0.0f;
-                    for (int k = 0; k < tv.cols; k++) s += tmp_row[k];
-                    rs[row] = s;
-                }
+            tmp_row.resize(tv.cols);
+            for (int row = 0; row < tv.rows; row++) {
+                dequant_row_packed(tv, row, tmp_row.data());
+                float s = 0.0f;
+                for (int k = 0; k < tv.cols; k++) s += tmp_row[k];
+                rs[row] = s;
             }
             tv.row_sum = rs;
         }

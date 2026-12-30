@@ -187,7 +187,7 @@ void matmul_q4_fused_act_quant(const int8_t *x_q, const float *x_scale, const fl
 void matmul_q4_row_packed(const int8_t *x_q, const float *x_scale, const float *x_mid, int T, int K_pad,
                           const uint8_t *w_pack, const float *w_scale, const float *w_min, const float *w_row_sum, const float *bias,
                           int N, int N_pad, float *out, int out_stride,
-                          int8_t * /*staging_buf*/, size_t /*staging_bytes*/, bool add_to_out, float out_scale_mul) {
+                          int8_t *staging_buf, size_t staging_bytes, bool add_to_out, float out_scale_mul) {
     const int n_blocks = N_pad / 16;
     const size_t blk_bytes = (size_t)K_pad * 8;
     const bool use_pie = pie_is_enabled();
@@ -197,15 +197,13 @@ void matmul_q4_row_packed(const int8_t *x_q, const float *x_scale, const float *
     compute_xsum_rows(x_q, x_scale, T, K_pad, xm_eff_buf.data());
     const float *xm_eff = xm_eff_buf.data();
 
-    dispatch_small_t_or_frames(T, n_blocks, [&](int t0, int cnt, int b0, int b1) {
-        alignas(16) int8_t xq_batch[4096];
+    // One unpacked weight tile feeds a larger group of frames. The two cores own
+    // separate output columns, so they never write the same L2 cache line.
+    const int8_t *stage = nullptr;
+    auto rows = [&](int t0, int cnt, int b0, int b1) {
         alignas(16) int8_t w_s8[4096];
-        alignas(16) int32_t acc_mf[16 * 16];
-        const bool batch_fits = ((size_t)cnt * K_pad <= sizeof(xq_batch));
-        if (batch_fits) {
-            std::memcpy(xq_batch, x_q + (size_t)t0 * K_pad, (size_t)cnt * K_pad);
-        }
-        const int8_t *xq_src = batch_fits ? xq_batch : (x_q + (size_t)t0 * K_pad);
+        alignas(16) int32_t acc_mf[64 * 16];
+        const int8_t *xq_src = stage ? stage : (x_q + (size_t)t0 * K_pad);
 
         for (int bi = b0; bi < b1; bi++) {
             const int o0 = bi * 16;
@@ -262,7 +260,41 @@ void matmul_q4_row_packed(const int8_t *x_q, const float *x_scale, const float *
                 }
             }
         }
-    });
+    };
+
+    if (use_pie && T > 16 && n_blocks >= 4) {
+        // The down / subsample-out projections revisit each activation block for every
+        // set of output channels. Both cores share an immutable internal SRAM tile.
+        if (K_pad >= 1024) {
+            const size_t avail_bytes = (staging_buf && staging_bytes >= (size_t)K_pad) ? staging_bytes : 24576u;
+            const int tile = std::min({T, 64, (int)(avail_bytes / (size_t)K_pad)});
+            int8_t *buf = (staging_buf && staging_bytes >= (size_t)K_pad) ? staging_buf : nullptr;
+            bool owned = false;
+            if (!buf && tile > 0) {
+                buf = static_cast<int8_t *>(alloc_internal_only((size_t)tile * K_pad));
+                owned = (buf != nullptr);
+            }
+            if (buf && tile > 0) {
+                stage = buf;
+                const int mid = (n_blocks / 2) & ~1;
+                for (int t = 0; t < T; t += tile) {
+                    int cnt = std::min(T - t, tile);
+                    std::memcpy(buf, x_q + (size_t)t * K_pad, (size_t)cnt * K_pad);
+                    parallel_pair([&]() { rows(t, cnt, 0, mid); }, [&]() { rows(t, cnt, mid, n_blocks); });
+                }
+                if (owned) free_aligned(buf);
+                return;
+            }
+        }
+        const int tile = (K_pad <= 256) ? 64 : 32;
+        const int mid = (n_blocks / 2) & ~1;
+        auto run = [&](int begin, int end) {
+            for (int t = 0; t < T; t += tile) rows(t, std::min(T - t, tile), begin, end);
+        };
+        parallel_pair([&]() { run(0, mid); }, [&]() { run(mid, n_blocks); });
+    } else {
+        dispatch_small_t_or_frames(T, n_blocks, rows);
+    }
 }
 
 void matmul_q4_row_fused_act_quant(const int8_t *x_q, const float *x_scale, const float *x_mid, int T, int K_pad,
@@ -282,6 +314,45 @@ void matmul_q4_row_fused_act_quant(const int8_t *x_q, const float *x_scale, cons
         SmallBuf<float, 512> xm_eff_buf((size_t)T);
         compute_xsum_rows(x_q, x_scale, T, K_pad, xm_eff_buf.data());
         const float *xm_eff = xm_eff_buf.data();
+
+        if (use_pie && T > 16) {
+            // Each worker reuses a single bounded scratch tile instead of allocating [T, 512] fp32.
+            // Pad stride by 32 floats to avoid mapping the same columns of every frame to one cache set.
+            constexpr int stride = 1024 + 32;
+            constexpr int batch = 32;
+            const int mid = (T + 1) / 2;
+            auto run = [&](int start, int end, float *work) {
+                alignas(16) int32_t acc[batch * 16];
+                alignas(16) int8_t weights[4096], packed[1024];
+                float lo[batch], hi[batch];
+                for (int t = start; t < end; t += batch) {
+                    const int cnt = std::min(end - t, batch);
+                    for (int i = 0; i < cnt; ++i) { lo[i] = 1e30f; hi[i] = -1e30f; }
+                    for (int bi = 0; bi < 64; bi++) {
+                        const int o = bi * 16;
+                        q4_row_gemm_block(x_q + (size_t)t * 256, w_pack + (size_t)bi * blk_bytes, 256, cnt, true, acc, weights);
+                        const float *bp_p = bias ? (bias + o) : nullptr;
+                        for (int i = 0; i < cnt; ++i) {
+                            q4_row_dequant_silu_minmax_16(acc + (size_t)i * 16, w_scale + o, w_min + o, bp_p,
+                                                          x_scale[t + i], xm_eff[t + i], stab,
+                                                          work + (size_t)i * stride + o, lo[i], hi[i]);
+                        }
+                    }
+                    for (int i = 0; i < cnt; ++i) {
+                        float *r = work + (size_t)i * stride;
+                        finalize_asym_quant_split_row(r, r + 512, 512, lo[i], hi[i], packed,
+                                                      out_q + (size_t)(t + i) * 1024, out_scale[t + i], out_mid[t + i]);
+                    }
+                }
+            };
+            float *work = static_cast<float *>(alloc_aligned((size_t)2 * batch * stride * sizeof(float), false));
+            if (work) {
+                parallel_pair([&]() { run(0, mid, work); },
+                              [&]() { run(mid, T, work + (size_t)batch * stride); });
+                free_aligned(work);
+                return;
+            }
+        }
 
         float *tmp_half = static_cast<float *>(alloc_aligned((size_t)T * HALF_N * sizeof(float), false));
         float *mn_all = static_cast<float *>(alloc_aligned((size_t)T * sizeof(float), false));

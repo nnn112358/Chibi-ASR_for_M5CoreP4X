@@ -49,6 +49,9 @@ DTYPE_F32 = 0
 DTYPE_Q8_PACKED = 1
 DTYPE_Q4_PACKED = 4
 
+FLAG_ZLIB = 1
+FLAG_FP16_PLANES = 2
+
 # 小さなテンソル・畳み込み・かな CTC ヘッドは F32 保持
 F32_TENSORS = {
     "subsample.conv1.weight",
@@ -94,7 +97,7 @@ def pack_q8(w: np.ndarray) -> tuple[np.ndarray, np.ndarray, int, int]:
     return packed, sp, n_pad, k_pad
 
 
-def pack_q4_1(w: np.ndarray, group_size: int = 0) -> tuple[np.ndarray, np.ndarray, int, int, int]:
+def pack_q4_1(w: np.ndarray, group_size: int = 0, use_als: bool = True) -> tuple[np.ndarray, np.ndarray, int, int, int]:
     """2D float32 [N, K] → Q4_1 packed uint8 + scale/min
     - group_size == 0 (per-row): group_size = K_pad, scale/min は float32[2, N_pad] (scale, min)
     - group_size in (32, 64, 128): scale/min は uint16(fp16)[N_pad/16, K_pad/G, 2, 16]
@@ -105,23 +108,63 @@ def pack_q4_1(w: np.ndarray, group_size: int = 0) -> tuple[np.ndarray, np.ndarra
     if group_size == 0:
         k_pad = align16(k)
         eff_g = k_pad
-        wp = np.zeros((n_pad, k_pad), dtype=np.float32)
-        wp[:n, :k] = w
-        mn = np.min(wp, axis=1)
-        mx = np.max(wp, axis=1)
-        mn[n:] = 0.0
-        mx[n:] = 0.0
+        wf = w.astype(np.float32, copy=False)
+        mn = np.min(wf, axis=1)
+        mx = np.max(wf, axis=1)
         sc = np.where(mx > mn, (mx - mn) / 15.0, 0.0).astype(np.float32)
         mn = mn.astype(np.float32)
         safe_sc = np.where(sc > 0.0, sc, 1.0)
-        q = np.where(
+        q_init = np.where(
             sc[:, None] > 0.0,
-            np.clip(np.rint((wp - mn[:, None]) / safe_sc[:, None]), 0, 15),
+            np.clip(np.rint((wf - mn[:, None]) / safe_sc[:, None]), 0, 15),
             0,
-        ).astype(np.uint8)
+        ).astype(np.float32)
+
+        if use_als:
+            # 15 iterations of per-row alternating least squares to minimize L2 quantization error
+            q_best = q_init
+            sc_best = sc.copy()
+            mn_best = mn.copy()
+            err_best = np.sum((wf - (mn_best[:, None] + sc_best[:, None] * q_best)) ** 2, axis=1)
+            q_cur = q_init
+            sc_cur = sc.copy()
+            mn_cur = mn.copy()
+            for _ in range(15):
+                q_mean = np.mean(q_cur, axis=1, keepdims=True)
+                w_mean = np.mean(wf, axis=1, keepdims=True)
+                dq = q_cur - q_mean
+                denom = np.sum(dq * dq, axis=1)
+                num = np.sum(dq * (wf - w_mean), axis=1)
+                valid = denom > 1e-12
+                sc_new = np.where(valid, num / np.where(valid, denom, 1.0), 0.0).astype(np.float32)
+                sc_new = np.maximum(sc_new, 0.0)
+                mn_new = (w_mean[:, 0] - sc_new * q_mean[:, 0]).astype(np.float32)
+                safe_new = np.where(sc_new > 0.0, sc_new, 1.0)
+                q_cur = np.where(
+                    sc_new[:, None] > 0.0,
+                    np.clip(np.rint((wf - mn_new[:, None]) / safe_new[:, None]), 0, 15),
+                    0.0,
+                ).astype(np.float32)
+                sc_cur, mn_cur = sc_new, mn_new
+            err_als = np.sum((wf - (mn_cur[:, None] + sc_cur[:, None] * q_cur)) ** 2, axis=1)
+            better = err_als < err_best
+            q_row = np.where(better[:, None], q_cur, q_best).astype(np.uint8)
+            sc_row = np.where(better, sc_cur, sc_best).astype(np.float32)
+            mn_row = np.where(better, mn_cur, mn_best).astype(np.float32)
+        else:
+            q_row = q_init.astype(np.uint8)
+            sc_row = sc
+            mn_row = mn
+
+        q = np.zeros((n_pad, k_pad), dtype=np.uint8)
+        q[:n, :k] = q_row
+        sc_pad = np.zeros(n_pad, dtype=np.float32)
+        mn_pad = np.zeros(n_pad, dtype=np.float32)
+        sc_pad[:n] = sc_row
+        mn_pad[:n] = mn_row
         q4 = q.reshape(n_pad // 16, 16, k_pad // 2, 2)
         packed = np.ascontiguousarray((q4[..., 0] | (q4[..., 1] << 4)).transpose(0, 2, 1))
-        sm = np.ascontiguousarray(np.concatenate([sc, mn])).astype(np.float32)
+        sm = np.ascontiguousarray(np.concatenate([sc_pad, mn_pad])).astype(np.float32)
         return packed, sm, n_pad, k_pad, eff_g
 
     k_pad = ((k + group_size - 1) // group_size) * group_size
@@ -201,10 +244,20 @@ def make_config_tsv(cfg: dict) -> bytes:
     return ("\n".join(lines) + "\n").encode("utf-8")
 
 
-def build_model_bin(weights_dir: Path, out_path: Path, quant_mode: str = "q4_row", compress_level: int = 9):
+def encode_fp16_planes(f32_bytes: bytes) -> bytes:
+    arr = np.frombuffer(f32_bytes, dtype="<f4")
+    assert np.isfinite(arr).all() and (arr.size == 0 or np.max(np.abs(arr)) < 65504.0), "value out of FP16 range"
+    q = arr.astype("<f2").view(np.uint8).reshape(arr.size, 2)
+    return q.T.copy().tobytes() + bytes(arr.size * 2)
+
+
+def build_model_bin(weights_dir: Path, out_path: Path, quant_mode: str = "q4_row", compress_level: int = 9,
+                    use_als: bool = True, fp16_aux: bool = False, ctc_only: bool = False):
     cfg = json.loads((weights_dir / "config.json").read_text(encoding="utf-8"))
     if cfg.get("model") != "chibi-asr" or cfg.get("format") != 2:
         raise ValueError(f"unexpected config: model={cfg.get('model')} format={cfg.get('format')}")
+    if ctc_only:
+        cfg["network"]["decoder_layers"] = 0
     weights = read_safetensors(weights_dir / "model.safetensors")
     config_bytes = make_config_tsv(cfg)
 
@@ -225,10 +278,12 @@ def build_model_bin(weights_dir: Path, out_path: Path, quant_mode: str = "q4_row
             entries.append((name, DTYPE_Q8_PACKED, w.shape[0], w.shape[1], npad, kpad, packed.tobytes(), sp.tobytes(), 0))
             return
         g = 0 if quant_mode in ("q4_row", "q4_hybrid") else int(quant_mode.split("_g")[1])
-        packed, sm, npad, kpad, eff_g = pack_q4_1(w, g)
+        packed, sm, npad, kpad, eff_g = pack_q4_1(w, g, use_als=use_als)
         entries.append((name, DTYPE_Q4_PACKED, w.shape[0], w.shape[1], npad, kpad, packed.tobytes(), sm.tobytes(), eff_g))
 
     for name in sorted(weights):
+        if ctc_only and name.startswith("decoder."):
+            continue
         assert len(name.encode("utf-8")) < 64, f"name too long: {name}"
         arr = weights[name]
         if arr.ndim == 1:
@@ -269,6 +324,13 @@ def build_model_bin(weights_dir: Path, out_path: Path, quant_mode: str = "q4_row
     scale_total = 0
 
     for name, dtype, rows, cols, rpad, cpad, dbytes, sbytes, reserved in entries:
+        if fp16_aux:
+            if dtype == DTYPE_F32:
+                dbytes = encode_fp16_planes(dbytes)
+            elif dtype == DTYPE_Q4_PACKED and reserved == cpad and sbytes:
+                sbytes = encode_fp16_planes(sbytes)
+            elif dtype == DTYPE_Q8_PACKED and sbytes:
+                sbytes = encode_fp16_planes(sbytes)
         cur = align16(cur)
         doff = cur
         data_chunks.append((doff, dbytes))
@@ -306,7 +368,7 @@ def build_model_bin(weights_dir: Path, out_path: Path, quant_mode: str = "q4_row
     payload_bytes = bytes(payload)
     crc = zlib.crc32(payload_bytes) & 0xFFFFFFFF
     compressed = zlib.compress(payload_bytes, level=compress_level) if compress_level > 0 else payload_bytes
-    flags = 1 if compress_level > 0 else 0
+    flags = (FLAG_ZLIB if compress_level > 0 else 0) | (FLAG_FP16_PLANES if fp16_aux else 0)
 
     outer_header = struct.pack("<5I12x", OUTER_MAGIC, flags, len(payload_bytes), len(compressed), crc)
     out_path.parent.mkdir(parents=True, exist_ok=True)
@@ -332,8 +394,11 @@ def main():
     p.add_argument("--out", type=Path, default=Path(__file__).resolve().parents[1] / "model.bin")
     p.add_argument("--quant", choices=("q4_row", "q4_hybrid", "q4_g128", "q4_g64", "q4_g32", "q8"), default="q4_row")
     p.add_argument("--level", type=int, default=9)
+    p.add_argument("--no-als", action="store_true", help="disable ALS refinement for Q4_1 per-row quantization")
+    p.add_argument("--fp16-aux", action="store_true", help="store F32 tensors & scales as transposed FP16 planes")
+    p.add_argument("--ctc-only", action="store_true", help="drop decoder.* weights for smaller CTC-only model")
     a = p.parse_args()
-    build_model_bin(a.weights, a.out, a.quant, a.level)
+    build_model_bin(a.weights, a.out, a.quant, a.level, use_als=not a.no_als, fp16_aux=a.fp16_aux, ctc_only=a.ctc_only)
 
 
 if __name__ == "__main__":

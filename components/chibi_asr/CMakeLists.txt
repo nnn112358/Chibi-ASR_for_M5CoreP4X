@@ -26,4 +26,4 @@ idf_component_register(
     REQUIRES esp_partition esp_timer esp_rom
 )
 
-target_compile_options(${COMPONENT_LIB} PRIVATE -O3 -ffp-contract=off)
+target_compile_options(${COMPONENT_LIB} PRIVATE -O3 -ffp-contract=off -fno-math-errno -fno-trapping-math -fno-signed-zeros)

@@ -110,12 +110,11 @@ DisplayCtcOutput run_display_ctc_chunked(const Recognizer &rec, const float *enc
             const int t = t0 + ti;
             const float *lg = logits.data() + (size_t)ti * V;
             greedy.push_frame(lg, V);
+            if (!do_prefix_beam) continue;
 
-            float lse = log_softmax_vec(lg, V, do_prefix_beam ? row_lp.data() : nullptr);
+            float lse = log_softmax_vec(lg, V, row_lp.data());
             out.lse[t] = lse;
             out.blank_lp[t] = lg[0] - lse;
-
-            if (!do_prefix_beam) continue;
 
             if (row_lp[0] > skip_lp) {
                 for (auto &kv : beams) {

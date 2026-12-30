@@ -33,14 +33,14 @@ IRAM_ATTR float quantize_row_s8(const float * __restrict x, int k, int k_pad, in
         int v1 = (int)(x[i + 1] * inv + 127.5f) - 127;
         int v2 = (int)(x[i + 2] * inv + 127.5f) - 127;
         int v3 = (int)(x[i + 3] * inv + 127.5f) - 127;
-        q[i + 0] = (int8_t)(v0 > 127 ? 127 : (v0 < -127 ? -127 : v0));
-        q[i + 1] = (int8_t)(v1 > 127 ? 127 : (v1 < -127 ? -127 : v1));
-        q[i + 2] = (int8_t)(v2 > 127 ? 127 : (v2 < -127 ? -127 : v2));
-        q[i + 3] = (int8_t)(v3 > 127 ? 127 : (v3 < -127 ? -127 : v3));
+        q[i + 0] = (int8_t)v0;
+        q[i + 1] = (int8_t)v1;
+        q[i + 2] = (int8_t)v2;
+        q[i + 3] = (int8_t)v3;
     }
     for (; i < k; i++) {
         int v = (int)(x[i] * inv + 127.5f) - 127;
-        q[i] = (int8_t)(v > 127 ? 127 : (v < -127 ? -127 : v));
+        q[i] = (int8_t)v;
     }
     for (int j = k; j < k_pad; j++) q[j] = 0;
     return scale;
@@ -73,14 +73,14 @@ IRAM_ATTR float quantize_row_asym_s8(const float * __restrict x, int k, int k_pa
         int v1 = (int)((x[i + 1] - mn) * inv + 0.5f) - 127;
         int v2 = (int)((x[i + 2] - mn) * inv + 0.5f) - 127;
         int v3 = (int)((x[i + 3] - mn) * inv + 0.5f) - 127;
-        q[i + 0] = (int8_t)(v0 > 127 ? 127 : (v0 < -127 ? -127 : v0));
-        q[i + 1] = (int8_t)(v1 > 127 ? 127 : (v1 < -127 ? -127 : v1));
-        q[i + 2] = (int8_t)(v2 > 127 ? 127 : (v2 < -127 ? -127 : v2));
-        q[i + 3] = (int8_t)(v3 > 127 ? 127 : (v3 < -127 ? -127 : v3));
+        q[i + 0] = (int8_t)v0;
+        q[i + 1] = (int8_t)v1;
+        q[i + 2] = (int8_t)v2;
+        q[i + 3] = (int8_t)v3;
     }
     for (; i < k; i++) {
         int v = (int)((x[i] - mn) * inv + 0.5f) - 127;
-        q[i] = (int8_t)(v > 127 ? 127 : (v < -127 ? -127 : v));
+        q[i] = (int8_t)v;
     }
     for (int j = k; j < k_pad; j++) q[j] = 0;
     return scale;

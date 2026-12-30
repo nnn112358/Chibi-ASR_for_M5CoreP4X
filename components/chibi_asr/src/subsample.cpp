@@ -21,6 +21,16 @@ int run_subsample_tiled(const Recognizer &rec, const float *mel, int T_mel, floa
     const int f2 = (f1 - 3) / 2 + 1;         // 19
     const int d = cfg.d;                     // 256
 
+    // The two 3x3 stride-2 convolutions depend on exactly seven mel rows.
+    // Compute each run of identical boundary windows once, then replicate.
+    int first = 0, last = T_enc - 1;
+    auto identical = [&](int a, int b) {
+        return std::memcmp(mel + (size_t)4 * a * n_mels, mel + (size_t)4 * b * n_mels,
+                           (size_t)7 * n_mels * sizeof(float)) == 0;
+    };
+    while (first < last && identical(first, first + 1)) ++first;
+    while (first < last && identical(last, last - 1)) --last;
+
     const float *c1_w = rec.tensor("subsample.conv1.weight").f32();  // [128, 9]
     const float *c1_b = rec.tensor("subsample.conv1.bias").f32();
     const auto  &c2_w = rec.tensor("subsample.conv2.weight");        // [128, 1152]
@@ -29,16 +39,24 @@ int run_subsample_tiled(const Recognizer &rec, const float *mel, int T_mel, floa
     const float *out_b = rec.tensor("subsample.out.bias").f32();
     const auto  &glut = gelu_lut();
 
-    // Tile over encoder output frames (16 frames per tile -> < 1 MiB peak PSRAM!)
-    constexpr int TILE_E = 16;
-    const int max_c1_t = 2 * TILE_E + 1;  // 33
+    // Tile over encoder output frames (8 frames per tile -> half peak working memory)
+    constexpr int TILE_E = 8;
+    const int max_c1_t = 2 * TILE_E + 1;  // 17
     AlignedBuf<float>  c1_buf((size_t)max_c1_t * f1 * ch);
     AlignedBuf<int8_t> im2col_q((size_t)TILE_E * f2 * (9 * ch));
     AlignedBuf<float>  im2col_s((size_t)TILE_E * f2);
     AlignedBuf<float>  c2_buf((size_t)TILE_E * f2 * ch);
 
-    for (int e0 = 0; e0 < T_enc; e0 += TILE_E) {
-        const int ec = std::min(TILE_E, T_enc - e0);
+    // Batch the final projection across up to 40 frames to amortize weight unpacking
+    const int k_out = f2 * ch;
+    constexpr int BATCH_OUT = TILE_E * 5;
+    const int capacity = std::min(BATCH_OUT, last - first + 1);
+    AlignedBuf<int8_t> proj_q((size_t)capacity * out_w.cols_pad);
+    AlignedBuf<float>  proj_s((size_t)capacity);
+    int base = first;
+
+    for (int e0 = first; e0 <= last; e0 += TILE_E) {
+        const int ec = std::min(TILE_E, last + 1 - e0);
         const int c1_t0 = 2 * e0;
         const int c1_tc = 2 * ec + 1;  // exact frames needed for conv2 [e0..e0+ec)
 
@@ -55,6 +73,7 @@ int run_subsample_tiled(const Recognizer &rec, const float *mel, int T_mel, floa
                     const float p3 = r1[mf], p4 = r1[mf + 1], p5 = r1[mf + 2];
                     const float p6 = r2[mf], p7 = r2[mf + 1], p8 = r2[mf + 2];
                     float *dst = c1_buf.data() + ((size_t)ti * f1 + fi) * ch;
+                    #pragma GCC unroll 4
                     for (int oc = 0; oc < ch; oc++) {
                         const float *w = c1_w + oc * 9;
                         float v = c1_b[oc]
@@ -89,14 +108,29 @@ int run_subsample_tiled(const Recognizer &rec, const float *mel, int T_mel, floa
         // 3. Conv2 GEMM -> c2_buf[ec, f2, 128] + GELU
         matmul_packed(im2col_q.data(), im2col_s.data(), nullptr, rows_c2,
                       c2_w, c2_b, c2_buf.data(), ch, rec.staging(), rec.staging_bytes());
-        const size_t n_c2 = (size_t)rows_c2 * ch;
-        for (size_t i = 0; i < n_c2; i++) c2_buf[i] = glut(c2_buf[i]);
+        const int n_c2 = rows_c2 * ch;
+        parallel_for_chunks(n_c2, balanced_chunk(n_c2, 4096), [&](int a, int b) {
+            for (int i = a; i < b; i++) c2_buf[i] = glut(c2_buf[i]);
+        });
 
-        // 4. Out projection [ec, f2*ch=2432] -> out[e0..e0+ec, 256] (weight already transposed to f-major!)
-        linear_quant(c2_buf.data(), ec, out_w, out_b, out + (size_t)e0 * d,
-                     rec.staging(), rec.staging_bytes(), false, false, 1.0f);
+        // 4. Quantize & batch out projection [ready, f2*ch=2432] -> out[base..base+ready, 256]
+        parallel_for_chunks(ec, balanced_chunk(ec, 4), [&](int a, int b) {
+            for (int i = a; i < b; ++i) {
+                const int r = e0 - base + i;
+                proj_s[r] = quantize_row_s8(c2_buf.data() + (size_t)i * k_out, k_out, out_w.cols_pad,
+                                            proj_q.data() + (size_t)r * out_w.cols_pad);
+            }
+        });
+        const int ready = e0 + ec - base;
+        if (ready == capacity || e0 + ec == last + 1) {
+            matmul_packed(proj_q.data(), proj_s.data(), nullptr, ready, out_w, out_b,
+                          out + (size_t)base * d, d, rec.staging(), rec.staging_bytes());
+            base += ready;
+        }
     }
 
+    for (int i = 0; i < first; ++i) std::memcpy(out + (size_t)i * d, out + (size_t)first * d, (size_t)d * sizeof(float));
+    for (int i = last + 1; i < T_enc; ++i) std::memcpy(out + (size_t)i * d, out + (size_t)last * d, (size_t)d * sizeof(float));
     return T_enc;
 }
 

@@ -47,19 +47,21 @@ const Fft512Plan &fft512_plan() {
 
 void rfft512_power(const float *in, int len, float *power_out) {
     const auto &p = fft512_plan();
-    alignas(16) float re[512];
-    alignas(16) float im[512];
-    for (int i = 0; i < 512; i++) {
+    // One 256-point complex FFT contains the even and odd sequences
+    // of the real 512-point input. Recombine with the final twiddles.
+    alignas(16) float re[256];
+    alignas(16) float im[256];
+    for (int i = 0; i < 256; i++) {
         int j = p.bitrev[i];
         re[i] = (j < len) ? in[j] : 0.0f;
-        im[i] = 0.0f;
+        im[i] = (j + 1 < len) ? in[j + 1] : 0.0f;
     }
     int tw_off = 0;
-    for (int half = 1; half < 512; half <<= 1) {
+    for (int half = 1; half < 256; half <<= 1) {
         int step = half << 1;
         const float *wr = p.tw_re + tw_off;
         const float *wi = p.tw_im + tw_off;
-        for (int i = 0; i < 512; i += step) {
+        for (int i = 0; i < 256; i += step) {
             for (int k = 0; k < half; k++) {
                 float br = re[i + half + k], bi = im[i + half + k];
                 float tr = br * wr[k] - bi * wi[k];
@@ -73,8 +75,19 @@ void rfft512_power(const float *in, int len, float *power_out) {
         }
         tw_off += half;
     }
-    for (int k = 0; k <= 256; k++) {
-        power_out[k] = re[k] * re[k] + im[k] * im[k];
+    const float dc = re[0] + im[0], ny = re[0] - im[0];
+    power_out[0] = dc * dc;
+    power_out[256] = ny * ny;
+    for (int k = 1; k <= 128; k++) {
+        const float er  = (re[k] + re[256 - k]) * 0.5f;
+        const float ei  = (im[k] - im[256 - k]) * 0.5f;
+        const float orr = (im[k] + im[256 - k]) * 0.5f;
+        const float oi  = (re[256 - k] - re[k]) * 0.5f;
+        const float wr = p.tw_re[255 + k], wi = p.tw_im[255 + k];
+        const float tr = wr * orr - wi * oi, ti = wr * oi + wi * orr;
+        const float a = er + tr, b = ei + ti, c = er - tr, d = ei - ti;
+        power_out[k] = a * a + b * b;
+        power_out[256 - k] = c * c + d * d;
     }
 }
 
@@ -140,10 +153,20 @@ int compute_log_mel(const float *samples, int n_samples, const Config &cfg,
         inv_std[m] = 1.0f / std_dev[m];
     }
 
-    parallel_for_chunks(T, balanced_chunk(T, 32), [&](int t0, int t1) {
+    int begin = 0, end = n_samples;
+    while (begin < end && samples[begin] == 0.0f) ++begin;
+    while (end > begin && samples[end - 1] == 0.0f) --end;
+    float silence[128];
+    for (int m = 0; m < n_mels; ++m) silence[m] = (fast_logf(log_floor) - mean[m]) * inv_std[m];
+
+    parallel_for_chunks(T, balanced_chunk(T, 16), [&](int t0, int t1) {
         alignas(16) float windowed[512];
         alignas(16) float power[260];
         for (int t = t0; t < t1; t++) {
+            if (t * cfg.hop + cfg.window <= begin || t * cfg.hop >= end) {
+                std::memcpy(out + (size_t)t * n_mels, silence, (size_t)n_mels * sizeof(float));
+                continue;
+            }
             const float *src = samples + (size_t)t * cfg.hop;
             for (int i = 0; i < cfg.window; i++) windowed[i] = src[i] * hann_win[i];
             rfft512_power(windowed, cfg.window, power);

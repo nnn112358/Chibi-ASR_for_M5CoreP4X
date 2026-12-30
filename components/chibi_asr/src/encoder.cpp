@@ -86,7 +86,7 @@ namespace {
 // Chunk-masked self-attention over the whole sequence: chunk c sees chunks c-left..c (all past when left is 0).
 void masked_attention(float *qkv, int T, int d, int heads, int chunk, int left, const HalfRotaryTable &rot,
                       float *ctx) {
-    AlignedBuf<int8_t> q_q((size_t)T * d), k_q((size_t)T * d), v_q((size_t)T * d);
+    AlignedBuf<int8_t> q_q((size_t)T * d), k_q((size_t)T * d), v_q((size_t)T * d, T <= 80);
     AlignedBuf<float> q_s((size_t)T * heads), k_s((size_t)T * heads), v_s((size_t)T * heads);
     rope_quant_qkv(qkv, T, d, heads, 0, rot, q_q.data(), q_s.data(), k_q.data(), k_s.data(), v_q.data(), v_s.data());
     auto run = [&](int h0, int h1) {
@@ -115,7 +115,7 @@ void conformer_self_attention(const Recognizer &rec, const std::string &pref,
     const float inv_sqrt_d = 1.0f / std::sqrt((float)dh);
     const bool use_pie = pie_is_enabled();
 
-    AlignedBuf<int8_t> ln_q((size_t)T * d);
+    AlignedBuf<int8_t> ln_q((size_t)T * d, T <= 96);
     AlignedBuf<float>  ln_s((size_t)T);
     layer_norm_quant_sym(x, T, d, rec.tensor(pref + ".norm.weight").f32(),
                          rec.tensor(pref + ".norm.bias").f32(), cfg.norm_eps,
@@ -144,9 +144,9 @@ void conformer_self_attention(const Recognizer &rec, const std::string &pref,
         const float *rs = rot.sin_tab.data();
         const int half = rot.half;
 
-        AlignedBuf<int8_t> q_q((size_t)T * dh);
+        AlignedBuf<int8_t> q_q((size_t)T * dh, T <= 80);
         AlignedBuf<float>  q_s((size_t)T);
-        AlignedBuf<int8_t> k_pack((size_t)T_blocks * dh * 16);
+        AlignedBuf<int8_t> k_pack((size_t)T_blocks * dh * 16, T <= 80);
         AlignedBuf<float>  k_s((size_t)T_pad);
         AlignedBuf<int8_t> v_pack((size_t)dh_chunks * T_pad * 16);
         AlignedBuf<float>  v_s((size_t)T_pad);
@@ -266,7 +266,7 @@ void conformer_ff(const Recognizer &rec, const std::string &pref,
     const int d = cfg.d;
     const int ff = cfg.ff;
 
-    AlignedBuf<int8_t> ln_q((size_t)T * d);
+    AlignedBuf<int8_t> ln_q((size_t)T * d, T <= 96);
     AlignedBuf<float>  ln_s((size_t)T);
     layer_norm_quant_sym(x, T, d, rec.tensor(pref + ".norm.weight").f32(),
                          rec.tensor(pref + ".norm.bias").f32(), cfg.norm_eps,
@@ -293,7 +293,7 @@ void conformer_conv(const Recognizer &rec, const std::string &pref,
     const int K = cfg.kernel;  // 15
     const int pad = K - 1;     // 14
 
-    AlignedBuf<int8_t> ln_q((size_t)T * d);
+    AlignedBuf<int8_t> ln_q((size_t)T * d, T <= 96);
     AlignedBuf<float>  ln_s((size_t)T);
     layer_norm_quant_sym(x, T, d, rec.tensor(pref + ".norm.weight").f32(),
                          rec.tensor(pref + ".norm.bias").f32(), cfg.norm_eps,
@@ -334,7 +334,7 @@ void conformer_conv(const Recognizer &rec, const std::string &pref,
     const int h_cnt = (hist && hist_len) ? *hist_len : 0;
     const float *h_ptr = (hist && h_cnt > 0) ? hist->data() : nullptr;
 
-    AlignedBuf<int8_t> dw_q((size_t)T * d);
+    AlignedBuf<int8_t> dw_q((size_t)T * d, T <= 96);
     AlignedBuf<float>  dw_s((size_t)T);
     AlignedBuf<float>  dw_m((size_t)T);
 
