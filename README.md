@@ -98,6 +98,14 @@ host/build/chibi_asr_host model.bin a.wav [--ctc-only | --stream | --inc-stream]
 [Chibi-TTS_for_M5CoreP4X](https://github.com/nnn112358/Chibi-TTS_for_M5CoreP4X) の PC 版で合成するので、その実行ファイルと
 モデルを `--tts-host` と `--tts-model` で渡します。
 
+## 謝辞・参考
+
+高速化・省メモリ・モデル小サイズ化の改善にあたり、以下のリポジトリの実装を参考にしました。
+
+- [Corvelis/chibi-asr-tts-esp32](https://github.com/Corvelis/chibi-asr-tts-esp32): ESP32-P4 PIE Q4_1 アセンブリ（2 系統アンパック・4× アンロール・activation 先読み）、Q4_1 行列積の 2 コア出力列分割・共有 SRAM ステージング・1 パス融合 FF-Up、半サイズ 256 点複素 FFT・無音スキップ、Subsample 境界重複排除・バッチ最終投影、Encoder 条件付き SRAM 配置、CTC-only 時の `log_softmax` スキップ、FP16 バイトプレーン圧縮
+- [ochisamu/stackchan-offline-talk](https://github.com/ochisamu/stackchan-offline-talk): Q4_1 per-row 量子化の ALS 最適化、かな CTC ヘッドの 2 フレーム重み共有 `linear_f32`、`.down.weight` のみの選択的 `row_sum` 確保
+- [afjk/atoms3r-offline-voice](https://github.com/afjk/atoms3r-offline-voice): ALS 量子化・2 フレーム共有 `linear_f32`・省メモリ最適化
+
 ## ライセンス
 
 コードは Apache-2.0 です（[LICENSE](LICENSE)）。モデル `chibi-asr-base` は simulacra-inc による Apache-2.0 で、学習データの
